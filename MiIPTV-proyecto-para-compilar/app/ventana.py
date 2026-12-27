@@ -6,7 +6,7 @@ from PyQt6.QtCore import QSize, Qt, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
 from PyQt6.QtWidgets import (QDialog, QDialogButtonBox, QFormLayout, QHBoxLayout, QLineEdit,
                              QListWidget, QListWidgetItem, QMainWindow, QPushButton, QSplitter,
-                             QTabBar, QVBoxLayout, QWidget, QComboBox)
+                             QLabel, QTabBar, QVBoxLayout, QWidget, QComboBox)
 
 from .fuentes import CABECERAS, M3U, Xtream, guardar_config, leer_config
 from .reproductor import Reproductor
