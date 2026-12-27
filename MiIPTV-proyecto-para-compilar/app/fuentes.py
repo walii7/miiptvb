@@ -77,6 +77,7 @@ class Xtream:
                     "cat": str(x.get("category_id")),
                     "logo": x.get("stream_icon") or x.get("cover") or "",
                     "id": x.get("series_id") if seccion == "series" else x.get("stream_id"),
+                    "extension": x.get("container_extension") or "",
                     "idioma": x.get("languages") or x.get("language") or x.get("audio") or "",
                     "anio": x.get("year") or x.get("releaseDate") or "",
                     "rating": x.get("rating") or x.get("rating_5based") or "",
@@ -96,6 +97,7 @@ class Xtream:
             eps = {str(i + 1): t for i, t in enumerate(eps)}
         return {str(temp): [{"nombre": str(e.get("title") or f"Episodio {e.get('episode_num')}"),
                              "url": self._enlace("series", e.get("id"), e.get("container_extension") or "mp4"),
+                             "extension": e.get("container_extension") or "mp4",
                              "idioma": e.get("language") or e.get("audio") or serie.get("idioma") or "",
                              "anio": e.get("releaseDate") or serie.get("anio") or "",
                              "rating": e.get("rating") or serie.get("rating") or "",
