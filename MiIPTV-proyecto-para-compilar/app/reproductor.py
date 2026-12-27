@@ -44,6 +44,9 @@ class Reproductor(QWidget):
             raise OSError("VLC no pudo iniciarse. Reinstala VLC de 64 bits.")
         self.mp = self.vlc.media_player_new()
         self.activo, self.sono, self.inicio = False, False, 0
+        self.estado_player = None
+        self.progreso_player = None
+        self.inicio_pendiente = 0
 
         self.video = Pantalla()
         self.video.setStyleSheet("background:#000")
@@ -89,8 +92,9 @@ class Reproductor(QWidget):
         fila.addWidget(b)
         return b
 
-    def reproducir(self, url, nombre):
+    def reproducir(self, url, nombre, inicio_ms=0):
         self.mp.stop()
+        self.inicio_pendiente = max(0, int(inicio_ms or 0))
         media = self.vlc.media_new(url)
         media.add_option(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
         self.mp.set_media(media)
@@ -104,6 +108,8 @@ class Reproductor(QWidget):
     def _arrancar(self):
         self.activo, self.sono, self.inicio = True, False, time.time()
         self.estado.setText(f"Conectando: {self.nombre}")
+        if self.estado_player:
+            self.estado_player(self.nombre)
         if self.mp.play() == -1:
             self._fallo()
 
@@ -112,6 +118,7 @@ class Reproductor(QWidget):
             return
         if self.mp.is_playing():
             self.mp.pause()
+            self.guardar_progreso()
         elif self.mp.get_state() == vlc.State.Paused:
             self.mp.play()
         else:
@@ -119,10 +126,17 @@ class Reproductor(QWidget):
             self._arrancar()
 
     def parar(self):
+        self.guardar_progreso()
         self.activo = False
         self.mp.stop()
         self.barra.setValue(0)
         self.estado.setText("Reproducción detenida.")
+
+    def guardar_progreso(self):
+        if self.progreso_player and self.mp.get_media() is not None:
+            total = self.mp.get_length()
+            if total > 0:
+                self.progreso_player(self.mp.get_time(), total)
 
     def silenciar(self):
         self.silencio = not self.silencio
@@ -144,6 +158,9 @@ class Reproductor(QWidget):
             if not self.sono:
                 self.sono = True
                 self.estado.setText(self.nombre)
+            if self.inicio_pendiente:
+                self.mp.set_time(self.inicio_pendiente)
+                self.inicio_pendiente = 0
             self.mp.audio_set_volume(self.volumen.value())
             self.mp.audio_set_mute(self.silencio)
         elif estado == vlc.State.Error or (estado == vlc.State.Ended and not self.sono):
@@ -158,4 +175,6 @@ class Reproductor(QWidget):
         self.barra.setEnabled(se_puede)
         if se_puede and not self.barra.isSliderDown():
             self.barra.setValue(int(self.mp.get_position() * 1000))
+        if self.progreso_player and estado == vlc.State.Playing and total > 0:
+            self.progreso_player(self.mp.get_time(), total)
         self.tiempo.setText(f"{reloj(self.mp.get_time())} / {reloj(total)}" if se_puede else "En directo")
