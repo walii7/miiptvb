@@ -76,7 +76,12 @@ class Xtream:
             item = {"nombre": str(x.get("name") or "Sin nombre"),
                     "cat": str(x.get("category_id")),
                     "logo": x.get("stream_icon") or x.get("cover") or "",
-                    "id": x.get("series_id") if seccion == "series" else x.get("stream_id")}
+                    "id": x.get("series_id") if seccion == "series" else x.get("stream_id"),
+                    "idioma": x.get("languages") or x.get("language") or x.get("audio") or "",
+                    "anio": x.get("year") or x.get("releaseDate") or "",
+                    "rating": x.get("rating") or x.get("rating_5based") or "",
+                    "genero": x.get("genre") or "",
+                    "sinopsis": x.get("plot") or ""}
             if seccion == "live":
                 item["url"] = self._enlace("live", item["id"], "ts")
             elif seccion == "vod":
@@ -90,7 +95,12 @@ class Xtream:
         if isinstance(eps, list):
             eps = {str(i + 1): t for i, t in enumerate(eps)}
         return {str(temp): [{"nombre": str(e.get("title") or f"Episodio {e.get('episode_num')}"),
-                             "url": self._enlace("series", e.get("id"), e.get("container_extension") or "mp4")}
+                             "url": self._enlace("series", e.get("id"), e.get("container_extension") or "mp4"),
+                             "idioma": e.get("language") or e.get("audio") or serie.get("idioma") or "",
+                             "anio": e.get("releaseDate") or serie.get("anio") or "",
+                             "rating": e.get("rating") or serie.get("rating") or "",
+                             "genero": serie.get("genero") or "",
+                             "sinopsis": e.get("plot") or ""}
                             for e in lista]
                 for temp, lista in eps.items()}
 
@@ -114,7 +124,11 @@ class M3U:
                 resto = re.sub(r'[\w-]+="[^"]*"', "", linea)
                 info = {"nombre": resto.partition(",")[2].strip() or "Sin nombre",
                         "cat": attrs.get("group-title") or "Sin categoría",
-                        "logo": attrs.get("tvg-logo", "")}
+                        "logo": attrs.get("tvg-logo", ""),
+                        "idioma": attrs.get("tvg-language") or attrs.get("language") or attrs.get("audio") or "",
+                        "anio": attrs.get("year") or "",
+                        "rating": attrs.get("rating") or "",
+                        "genero": attrs.get("genre") or ""}
             elif linea and not linea.startswith("#") and info:
                 self._clasificar(datos, info, linea)
                 info = None
