@@ -315,6 +315,9 @@ class Ventana(QMainWindow):
         self.espera.timeout.connect(self.pedir_imagenes)
         self.lista.verticalScrollBar().valueChanged.connect(lambda _: self.espera.start())
         self.lista_ayuda.hide()
+        # Keep the navigation rail at its fixed width and give the rest of
+        # the window to the actual library/player view.
+        horizontal.addWidget(self.contenido, 1)
 
     def _conectar_eventos(self):
         self.grupo_nav.idClicked.connect(self.cambiar_seccion)
