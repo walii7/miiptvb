@@ -96,6 +96,7 @@ class Xtream:
         if isinstance(eps, list):
             eps = {str(i + 1): t for i, t in enumerate(eps)}
         return {str(temp): [{"nombre": str(e.get("title") or f"Episodio {e.get('episode_num')}"),
+                             "id": e.get("id"),
                              "url": self._enlace("series", e.get("id"), e.get("container_extension") or "mp4"),
                              "extension": e.get("container_extension") or "mp4",
                              "idioma": e.get("language") or e.get("audio") or serie.get("idioma") or "",
