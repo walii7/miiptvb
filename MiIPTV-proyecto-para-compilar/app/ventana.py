@@ -559,7 +559,7 @@ class Ventana(QMainWindow):
         if self.modo_historial:
             items = list(self.historial)
         elif self.modo_favoritos:
-            items = [i for i in self.favoritos.values() if i.get("seccion") == self.seccion()]
+            items = list(self.favoritos.values())
         elif self.serie is None:
             fila = self.categorias.currentItem()
             categoria = fila.data(Qt.ItemDataRole.UserRole) if fila else None
@@ -613,7 +613,8 @@ class Ventana(QMainWindow):
             return
         items = self.elementos_actuales()
         carteles = (self.seccion() == "vod" or (self.seccion() == "series" and self.serie is None)
-                    or (self.modo_historial and any(i.get("seccion") in ("vod", "series") for i in items)))
+                    or ((self.modo_historial or self.modo_favoritos)
+                        and any(i.get("seccion") in ("vod", "series") for i in items)))
         if carteles:
             self.lista.setViewMode(QListWidget.ViewMode.IconMode)
             self.lista.setFlow(QListWidget.Flow.LeftToRight)
@@ -650,6 +651,8 @@ class Ventana(QMainWindow):
                 meta.append(str(item["anio"])[:4])
             if item.get("rating"):
                 meta.append(f"★ {item['rating']}")
+            if self.modo_favoritos and item.get("seccion"):
+                meta.append(TITULOS.get(item["seccion"], ""))
             if self.modo_historial and item.get("_duracion"):
                 avance = int(100 * int(item.get("_progreso") or 0) / max(1, int(item["_duracion"])))
                 meta.append(f"Continuar · {avance}%")
@@ -735,17 +738,19 @@ class Ventana(QMainWindow):
     def filtrar_favoritos(self, activo):
         self.modo_favoritos = activo
         self.modo_historial = False
+        self.serie = self.temp = None
         self.b_continuar.blockSignals(True)
         self.b_continuar.setChecked(False)
         self.b_continuar.blockSignals(False)
         self.titulo_pagina.setText("Favoritos" if activo else TITULOS[self.seccion()])
-        self.subtitulo_pagina.setText("Tus selecciones guardadas en este equipo." if activo else self._descripcion_seccion())
+        self.subtitulo_pagina.setText("Tus selecciones guardadas en este equipo, de todas las secciones." if activo else self._descripcion_seccion())
         self._actualizar_idiomas(list(self.favoritos.values()) if activo else self.cache.get(self.seccion(), ([], []))[1])
         self.pintar()
 
     def filtrar_historial(self, activo):
         self.modo_historial = activo
         self.modo_favoritos = False
+        self.serie = self.temp = None
         self.b_favoritos.blockSignals(True)
         self.b_favoritos.setChecked(False)
         self.b_favoritos.blockSignals(False)
@@ -819,7 +824,7 @@ class Ventana(QMainWindow):
             self.pintar()
 
     def mostrar_detalles(self, item):
-        tipo = "Temporada" if "temp" in item else TITULOS[self.seccion()]
+        tipo = "Temporada" if "temp" in item else TITULOS.get(item.get("seccion") or self.seccion(), TITULOS[self.seccion()])
         categoria = item.get("cat") or "Sin categoría"
         QMessageBox.information(self, "Detalles", f"{item.get('nombre', 'Sin nombre')}\n\nApartado: {tipo}\nCategoría: {categoria}\n\n{self.texto_detalles(item)}")
 
@@ -831,6 +836,15 @@ class Ventana(QMainWindow):
             self.temp = item["temp"]
             self.pintar()
         elif (item.get("seccion") or self.seccion()) == "series" and self.serie is None and not self.modo_historial:
+            if self.modo_favoritos:
+                self.modo_favoritos = False
+                self.b_favoritos.blockSignals(True)
+                self.b_favoritos.setChecked(False)
+                self.b_favoritos.blockSignals(False)
+                self.indice_seccion = SECCIONES.index("series")
+                self.botones_nav[self.indice_seccion].setChecked(True)
+                self.cache.setdefault("series", ([], []))
+                self._actualizar_idiomas([])
             self.abrir_serie(item)
         else:
             self._reproducir_item(item)
