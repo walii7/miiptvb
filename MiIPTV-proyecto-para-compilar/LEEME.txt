@@ -1,0 +1,25 @@
+﻿MiIPTV para Windows 10/11 de 64 bits
+
+Es un reproductor IPTV con acceso Xtream Codes y listas M3U. Incluye secciones
+Directo, Películas y Series, búsqueda, categorías, carátulas, favoritos de sesión,
+controles de reproducción, volumen y pantalla completa.
+
+Cómo obtener el ZIP de la aplicación:
+1. En GitHub, crea un repositorio nuevo y privado. No añadas archivos iniciales.
+2. Descomprime este paquete y sube su contenido al repositorio. En la web del
+   repositorio puedes usar Add file > Upload files; arrastra los archivos y
+   carpetas, y pulsa Commit changes.
+3. Abre Actions, selecciona “Crear MiIPTV para Windows” y pulsa Run workflow.
+   Cuando termine en verde, abre esa ejecución, baja a Artifacts y descarga
+   MiIPTV-Windows-x64. Descomprime ese ZIP y abre MiIPTV.exe.
+
+Los favoritos se mantienen durante la sesión actual. La aplicación guarda la
+configuración de cuenta localmente en %APPDATA%\MiIPTV\config.json. No se incluye
+ninguna contraseña ni lista en este paquete fuente.
+
+VLC se descarga durante la compilación desde VideoLAN. La compilación incluye
+VLC de 64 bits junto a la aplicación. El artefacto de GitHub se guarda 30 días.
+
+No se ha podido probar el ejecutable en este entorno: el acceso a PyPI está
+bloqueado por resolución DNS. La comprobación de sintaxis de los archivos Python
+sí terminó correctamente.

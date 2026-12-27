@@ -1,0 +1,4 @@
+PyQt6>=6.6,<7
+python-vlc>=3.0.20
+requests>=2.31
+pyinstaller>=6.10
