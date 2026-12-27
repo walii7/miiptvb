@@ -1,0 +1,59 @@
+name: Crear MiIPTV para Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  compilar:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: MiIPTV-proyecto-para-compilar
+    steps:
+      - name: Descargar el proyecto
+        uses: actions/checkout@v4
+
+      - name: Preparar Python de 64 bits
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Descargar e instalar VLC de 64 bits desde VideoLAN
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'vlc-win64.exe'
+          Invoke-WebRequest 'https://get.videolan.org/vlc/3.0.21/win64/vlc-3.0.21-win64.exe' -OutFile $installer
+          $process = Start-Process -FilePath $installer -ArgumentList '/S' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "El instalador de VLC terminó con código $($process.ExitCode)." }
+          $vlc = Join-Path $env:ProgramFiles 'VideoLAN\VLC'
+          if (-not (Test-Path (Join-Path $vlc 'libvlc.dll'))) { throw 'No se encontró libvlc.dll de 64 bits.' }
+          "VLC_SOURCE=$vlc" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Crear la aplicación
+        run: python -m PyInstaller --noconfirm --clean --windowed --onedir --name MiIPTV --collect-all vlc --collect-all PyQt6 main.py
+
+      - name: Incluir VLC y preparar ZIP portátil
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path 'dist\MiIPTV\VLC' | Out-Null
+          Copy-Item -Path (Join-Path $env:VLC_SOURCE '*') -Destination 'dist\MiIPTV\VLC' -Recurse -Force
+          Compress-Archive -Path 'dist\MiIPTV\*' -DestinationPath 'MiIPTV-Windows-x64.zip' -Force
+
+      - name: Publicar descarga
+        uses: actions/upload-artifact@v4
+        with:
+          name: MiIPTV-Windows-x64
+          path: MiIPTV-proyecto-para-compilar/MiIPTV-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 30
