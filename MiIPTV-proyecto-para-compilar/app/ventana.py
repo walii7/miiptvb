@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 
 import requests
 from PyQt6.QtCore import QSize, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QIcon, QKeySequence, QPixmap, QShortcut
+from PyQt6.QtGui import QColor, QFont, QIcon, QKeySequence, QLinearGradient, QPainter, QPixmap, QShortcut
 from PyQt6.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QDialog, QDialogButtonBox,
     QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget,
@@ -18,6 +18,26 @@ from .reproductor import Reproductor
 SECCIONES = ("live", "vod", "series")
 TITULOS = {"live": "Directo", "vod": "Películas", "series": "Series"}
 MAXIMO = 1500
+
+
+def idioma_legible(valor):
+    """Presenta los idiomas que la fuente declara, sin inventar datos."""
+    if isinstance(valor, (list, tuple, set)):
+        texto = ", ".join(str(x) for x in valor if x)
+    else:
+        texto = str(valor or "").strip()
+    if not texto:
+        return ""
+    equivalencias = {
+        "es": "Español", "spa": "Español", "en": "Inglés", "eng": "Inglés",
+        "pt": "Portugués", "por": "Portugués", "fr": "Francés", "fra": "Francés",
+        "de": "Alemán", "ger": "Alemán", "it": "Italiano", "ita": "Italiano",
+        "ja": "Japonés", "jpn": "Japonés", "ko": "Coreano", "kor": "Coreano",
+        "zh": "Chino", "zho": "Chino", "ru": "Ruso", "rus": "Ruso",
+        "ar": "Árabe", "ara": "Árabe",
+    }
+    partes = texto.replace("/", ",").replace(";", ",").split(",")
+    return ", ".join(equivalencias.get(p.strip().casefold(), p.strip()) for p in partes if p.strip())
 
 ESTILO = """
 * { font-family: 'Segoe UI'; }
@@ -53,6 +73,9 @@ QListWidget { background: transparent; border: 0; outline: 0; padding: 5px; }
 QListWidget::item { background: #101c2a; border: 1px solid #1d3043; border-radius: 11px; padding: 11px; margin: 4px 1px; }
 QListWidget::item:hover { background: #15283a; border-color: #31596e; }
 QListWidget::item:selected { background: #14323b; border-color: #58ddd5; color: #f4ffff; }
+QListWidget#libraryView::item { background: #101a28; border: 1px solid #203348; border-radius: 12px; padding: 8px; margin: 5px; }
+QListWidget#libraryView::item:hover { background: #17273a; border-color: #3a7384; }
+QListWidget#libraryView::item:selected { background: #15333a; border-color: #58ddd5; }
 QSplitter::handle { background: #080d17; width: 7px; }
 QMenu { background: #101b29; border: 1px solid #2a465d; border-radius: 10px; padding: 6px; }
 QMenu::item { padding: 9px 26px; border-radius: 6px; }
@@ -276,8 +299,11 @@ class Ventana(QMainWindow):
         self.categorias.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.categorias.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.lista = QListWidget()
+        self.lista.setObjectName("libraryView")
         self.lista.setIconSize(QSize(48, 64))
         self.lista.setUniformItemSizes(True)
+        self.lista.setWordWrap(True)
+        self.lista.setSpacing(5)
         self.lista.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         biblioteca_box.addWidget(self.categorias)
         self.lista_ayuda = QLabel("Doble clic para reproducir · clic derecho para más opciones", objectName="muted")
@@ -314,7 +340,7 @@ class Ventana(QMainWindow):
         self.espera = QTimer(self, singleShot=True, interval=220)
         self.espera.timeout.connect(self.pedir_imagenes)
         self.lista.verticalScrollBar().valueChanged.connect(lambda _: self.espera.start())
-        self.lista_ayuda.hide()
+        self.lista_ayuda.setText("Doble clic para reproducir · clic derecho para favoritos y detalles")
         # Keep the navigation rail at its fixed width and give the rest of
         # the window to the actual library/player view.
         horizontal.addWidget(self.contenido, 1)
@@ -481,6 +507,19 @@ class Ventana(QMainWindow):
         if self.seccion() not in self.cache and not self.modo_favoritos:
             return
         items = self.elementos_actuales()
+        carteles = self.seccion() == "vod" or (self.seccion() == "series" and self.serie is None)
+        if carteles:
+            self.lista.setViewMode(QListWidget.ViewMode.IconMode)
+            self.lista.setFlow(QListWidget.Flow.LeftToRight)
+            self.lista.setWrapping(True)
+            self.lista.setGridSize(QSize(174, 250))
+            self.lista.setIconSize(QSize(132, 184))
+        else:
+            self.lista.setViewMode(QListWidget.ViewMode.ListMode)
+            self.lista.setFlow(QListWidget.Flow.TopToBottom)
+            self.lista.setWrapping(False)
+            self.lista.setGridSize(QSize())
+            self.lista.setIconSize(QSize(48, 64))
         if not items:
             self.visibles = []
             self.lista.clear()
@@ -492,15 +531,71 @@ class Ventana(QMainWindow):
         self.lista.clear()
         for item in self.visibles:
             prefijo = "★  " if self._es_favorito(item) else ""
-            fila = QListWidgetItem(prefijo + item.get("nombre", "Sin nombre"))
+            meta = []
+            idioma = idioma_legible(item.get("idioma"))
+            if idioma:
+                meta.append(idioma)
+            if item.get("anio"):
+                meta.append(str(item["anio"])[:4])
+            if item.get("rating"):
+                meta.append(f"★ {item['rating']}")
+            titulo = prefijo + item.get("nombre", "Sin nombre")
+            if carteles and meta:
+                titulo += "\n" + " · ".join(meta)
+            elif meta:
+                titulo += "  ·  " + " · ".join(meta)
+            fila = QListWidgetItem(titulo)
             fila.setData(Qt.ItemDataRole.UserRole, item)
+            fila.setTextAlignment(Qt.AlignmentFlag.AlignHCenter if carteles else Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             fila.setToolTip("Doble clic para abrir · clic derecho para opciones")
             if item.get("logo") in self.iconos:
                 fila.setIcon(self.iconos[item["logo"]])
+            else:
+                fila.setIcon(self.icono_respaldo(item, carteles))
             self.lista.addItem(fila)
         extra = " · límite de vista" if len(items) > MAXIMO else ""
         self.contador.setText(f"{len(self.visibles)} elementos{extra}")
         self.espera.start()
+
+    def texto_detalles(self, item):
+        lineas = []
+        idioma = idioma_legible(item.get("idioma"))
+        if idioma:
+            lineas.append(f"Audio: {idioma}")
+        if item.get("anio"):
+            lineas.append(f"Año: {item['anio']}")
+        if item.get("rating"):
+            lineas.append(f"Valoración: {item['rating']}")
+        if item.get("genero"):
+            lineas.append(f"Género: {item['genero']}")
+        if item.get("sinopsis"):
+            lineas.append(str(item["sinopsis"]))
+        return "\n".join(lineas) if lineas else "La fuente no proporcionó más información."
+
+    def icono_respaldo(self, item, carteles):
+        nombre = str(item.get("nombre") or "MiIPTV")
+        clave = ("fallback", carteles, nombre)
+        if clave in self.iconos:
+            return self.iconos[clave]
+        ancho, alto = (132, 184) if carteles else (52, 64)
+        imagen = QPixmap(ancho, alto)
+        tono = sum(ord(c) for c in nombre) % 70
+        gradiente = QLinearGradient(0, 0, ancho, alto)
+        gradiente.setColorAt(0, QColor(18 + tono // 3, 50 + tono // 2, 72 + tono))
+        gradiente.setColorAt(1, QColor(35, 29 + tono // 2, 67 + tono // 2))
+        imagen.fill(Qt.GlobalColor.transparent)
+        pintor = QPainter(imagen)
+        pintor.setRenderHint(QPainter.RenderHint.Antialiasing)
+        pintor.setBrush(gradiente)
+        pintor.setPen(QColor("#385b72"))
+        pintor.drawRoundedRect(1, 1, ancho - 2, alto - 2, 12, 12)
+        iniciales = "".join(p[0] for p in nombre.split()[:2] if p)[:2].upper() or "M"
+        pintor.setPen(QColor("#9bf4eb"))
+        pintor.setFont(QFont("Segoe UI", 28 if carteles else 16, QFont.Weight.Bold))
+        pintor.drawText(imagen.rect(), Qt.AlignmentFlag.AlignCenter, iniciales)
+        pintor.end()
+        self.iconos[clave] = QIcon(imagen)
+        return self.iconos[clave]
 
     def _clave_favorito(self, item):
         return (self.seccion(), item.get("url") or item.get("id") or item.get("nombre"))
@@ -571,7 +666,7 @@ class Ventana(QMainWindow):
     def mostrar_detalles(self, item):
         tipo = "Temporada" if "temp" in item else TITULOS[self.seccion()]
         categoria = item.get("cat") or "Sin categoría"
-        QMessageBox.information(self, "Detalles", f"{item.get('nombre', 'Sin nombre')}\n\nApartado: {tipo}\nCategoría: {categoria}")
+        QMessageBox.information(self, "Detalles", f"{item.get('nombre', 'Sin nombre')}\n\nApartado: {tipo}\nCategoría: {categoria}\n\n{self.texto_detalles(item)}")
 
     def elegir(self, fila):
         item = fila.data(Qt.ItemDataRole.UserRole)
@@ -619,7 +714,9 @@ class Ventana(QMainWindow):
         imagen = QPixmap()
         if not imagen.loadFromData(datos):
             return
-        self.iconos[url] = QIcon(imagen.scaled(96, 128, Qt.AspectRatioMode.KeepAspectRatio,
+        carteles = self.seccion() == "vod" or (self.seccion() == "series" and self.serie is None)
+        tam = QSize(264, 368) if carteles else QSize(72, 90)
+        self.iconos[url] = QIcon(imagen.scaled(tam, Qt.AspectRatioMode.KeepAspectRatio,
                                                Qt.TransformationMode.SmoothTransformation))
         for n, item in enumerate(self.visibles):
             if item.get("logo") == url and self.lista.item(n):
