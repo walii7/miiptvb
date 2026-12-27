@@ -1,5 +1,9 @@
 """Interfaz principal de MiIPTV: biblioteca, navegación y reproducción."""
+import json
+import os
 import queue
+import time
+from pathlib import Path
 from urllib.parse import urlparse
 
 import requests
@@ -175,7 +179,11 @@ class Ventana(QMainWindow):
         self.cache, self.tareas, self.iconos, self.pedidas = {}, set(), {}, set()
         self.visibles, self.serie, self.temp = [], None, None
         self.favoritos, self.modo_favoritos = {}, False
+        self.historial, self.modo_historial = [], False
+        self.reproduciendo_item, self.ultimo_guardado = None, 0.0
         self.indice_seccion, self.orden = 0, "original"
+        self.filtro_idioma_actual = "Todos los idiomas"
+        self._cargar_estado_local()
         self.peticion = None
         self._crear_interfaz()
         self._conectar_eventos()
@@ -219,6 +227,9 @@ class Ventana(QMainWindow):
         self.botones_nav[0].setChecked(True)
         side.addSpacing(12)
         side.addWidget(QLabel("TU COLECCIÓN", objectName="eyebrow"))
+        self.b_continuar = QPushButton("◷   Continuar viendo", objectName="navButton")
+        self.b_continuar.setCheckable(True)
+        side.addWidget(self.b_continuar)
         self.b_favoritos = QPushButton("☆   Favoritos", objectName="navButton")
         self.b_favoritos.setCheckable(True)
         side.addWidget(self.b_favoritos)
@@ -253,10 +264,18 @@ class Ventana(QMainWindow):
         encabezado.addStretch()
         self.buscador = QLineEdit(placeholderText="Buscar en tu biblioteca…")
         self.buscador.setClearButtonEnabled(True)
-        self.buscador.setMinimumWidth(250)
-        self.buscador.setMaximumWidth(360)
+        self.buscador.setMinimumWidth(180)
+        self.buscador.setMaximumWidth(340)
+        self.filtro_idioma = QComboBox()
+        self.filtro_idioma.setMinimumWidth(130)
+        self.filtro_idioma.setMaximumWidth(180)
+        self.filtro_idioma.addItem("Todos los idiomas")
+        self.b_volver = QPushButton("← Volver", objectName="quiet")
+        self.b_volver.setVisible(False)
         self.b_recargar = QPushButton("↻  Actualizar", objectName="quiet")
         encabezado.addWidget(self.buscador)
+        encabezado.addWidget(self.filtro_idioma)
+        encabezado.addWidget(self.b_volver)
         encabezado.addWidget(self.b_recargar)
         main.addLayout(encabezado)
 
@@ -348,19 +367,58 @@ class Ventana(QMainWindow):
     def _conectar_eventos(self):
         self.grupo_nav.idClicked.connect(self.cambiar_seccion)
         self.b_favoritos.toggled.connect(self.filtrar_favoritos)
+        self.b_continuar.toggled.connect(self.filtrar_historial)
         self.b_cuenta.clicked.connect(self.pedir_cuenta)
         self.b_conectar.clicked.connect(self.pedir_cuenta)
         self.b_recargar.clicked.connect(self.recargar)
+        self.b_volver.clicked.connect(self.volver_nivel)
         self.buscador.textChanged.connect(lambda _: self.pintar())
+        self.filtro_idioma.currentTextChanged.connect(self._cambiar_filtro_idioma)
         self.categorias.currentRowChanged.connect(lambda _: self.cambiar_categoria())
         self.lista.itemDoubleClicked.connect(self.elegir)
         self.lista.customContextMenuRequested.connect(self.menu_elemento)
         self.b_orden.clicked.connect(self.menu_orden)
         self.reproductor.pantalla_completa.connect(self.pantalla)
         self.reproductor.estado_player = self._actualizar_estado_player
+        self.reproductor.progreso_player = self._actualizar_progreso
         QShortcut(QKeySequence("Ctrl+F"), self, activated=self.buscador.setFocus)
         QShortcut(QKeySequence("F5"), self, activated=self.recargar)
         QShortcut(QKeySequence("Esc"), self, activated=self.salir_pantalla)
+
+    def _ruta_estado_local(self):
+        return Path(os.getenv("APPDATA") or Path.home()) / "MiIPTV" / "biblioteca.json"
+
+    def _cargar_estado_local(self):
+        try:
+            datos = json.loads(self._ruta_estado_local().read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            datos = {}
+        if not isinstance(datos, dict):
+            datos = {}
+        self.historial = [x for x in datos.get("historial", []) if isinstance(x, dict)][:100]
+        for item in datos.get("favoritos", []):
+            if isinstance(item, dict):
+                self.favoritos[self._clave_favorito(item)] = item
+
+    def _item_persistente(self, item):
+        copia = dict(item)
+        if isinstance(self.fuente, Xtream):
+            # Xtream stream URLs contain account credentials. Rebuild them
+            # from the saved ID and the active account when the user plays.
+            copia.pop("url", None)
+        return copia
+
+    def _guardar_estado_local(self):
+        ruta = self._ruta_estado_local()
+        try:
+            ruta.parent.mkdir(parents=True, exist_ok=True)
+            datos = {"favoritos": list(self.favoritos.values()), "historial": self.historial[:100]}
+            temporal = ruta.with_suffix(".tmp")
+            temporal.write_text(json.dumps(datos, ensure_ascii=False), encoding="utf-8")
+            temporal.replace(ruta)
+            self.ultimo_guardado = time.monotonic()
+        except OSError:
+            self.contador.setText("No se pudo guardar tu biblioteca local")
 
     def iniciar(self):
         cfg = leer_config()
@@ -414,6 +472,10 @@ class Ventana(QMainWindow):
         self.b_favoritos.blockSignals(True)
         self.b_favoritos.setChecked(False)
         self.b_favoritos.blockSignals(False)
+        self.b_continuar.blockSignals(True)
+        self.b_continuar.setChecked(False)
+        self.b_continuar.blockSignals(False)
+        self.modo_historial = False
         self.titulo_pagina.setText(TITULOS[self.seccion()])
         descripciones = {
             "live": "Explora tus canales y vuelve a lo que estabas viendo.",
@@ -475,14 +537,28 @@ class Ventana(QMainWindow):
             self.categorias.addItem(fila)
         self.categorias.setCurrentRow(0)
         self.categorias.blockSignals(False)
+        self._actualizar_idiomas(self.cache[self.seccion()][1])
         self.pintar()
 
     def cambiar_categoria(self):
         self.serie = self.temp = None
         self.pintar()
 
+    def volver_nivel(self):
+        if self.temp is not None:
+            self.temp = None
+            self.pintar()
+        elif self.serie is not None:
+            self.serie = None
+            self.temp = None
+            self.titulo_pagina.setText(TITULOS["series"])
+            self.subtitulo_pagina.setText(self._descripcion_seccion())
+            self.pintar()
+
     def elementos_actuales(self):
-        if self.modo_favoritos:
+        if self.modo_historial:
+            items = list(self.historial)
+        elif self.modo_favoritos:
             items = [i for i in self.favoritos.values() if i.get("seccion") == self.seccion()]
         elif self.serie is None:
             fila = self.categorias.currentItem()
@@ -498,16 +574,46 @@ class Ventana(QMainWindow):
             items = self.serie.get(self.temp, [])
         texto = self.buscador.text().casefold().strip()
         if texto:
-            items = [i for i in items if texto in i.get("nombre", "").casefold()]
+            items = [i for i in items if texto in str(i.get("nombre", "")).casefold()]
+        idioma = self.filtro_idioma.currentText() if hasattr(self, "filtro_idioma") else "Todos los idiomas"
+        if idioma != "Todos los idiomas":
+            items = [i for i in items if idioma_legible(i.get("idioma")) == idioma]
         if self.orden == "az":
             items = sorted(items, key=lambda i: i.get("nombre", "").casefold())
+        elif self.orden == "anio":
+            items = sorted(items, key=lambda i: str(i.get("anio") or "0000")[:4], reverse=True)
+        elif self.orden == "rating":
+            def rating(item):
+                try:
+                    return float(str(item.get("rating") or 0).replace(",", "."))
+                except ValueError:
+                    return 0
+            items = sorted(items, key=rating, reverse=True)
+        elif self.orden == "idioma":
+            items = sorted(items, key=lambda i: idioma_legible(i.get("idioma")).casefold())
         return items
 
+    def _actualizar_idiomas(self, items):
+        previo = self.filtro_idioma.currentText()
+        idiomas = sorted({idioma_legible(i.get("idioma")) for i in items if idioma_legible(i.get("idioma"))})
+        self.filtro_idioma.blockSignals(True)
+        self.filtro_idioma.clear()
+        self.filtro_idioma.addItem("Todos los idiomas")
+        self.filtro_idioma.addItems(idiomas)
+        self.filtro_idioma.setCurrentText(previo if previo in idiomas else "Todos los idiomas")
+        self.filtro_idioma.blockSignals(False)
+
+    def _cambiar_filtro_idioma(self, idioma):
+        self.filtro_idioma_actual = idioma
+        self.pintar()
+
     def pintar(self):
-        if self.seccion() not in self.cache and not self.modo_favoritos:
+        self.b_volver.setVisible(self.serie is not None)
+        if self.seccion() not in self.cache and not self.modo_favoritos and not self.modo_historial:
             return
         items = self.elementos_actuales()
-        carteles = self.seccion() == "vod" or (self.seccion() == "series" and self.serie is None)
+        carteles = (self.seccion() == "vod" or (self.seccion() == "series" and self.serie is None)
+                    or (self.modo_historial and any(i.get("seccion") in ("vod", "series") for i in items)))
         if carteles:
             self.lista.setViewMode(QListWidget.ViewMode.IconMode)
             self.lista.setFlow(QListWidget.Flow.LeftToRight)
@@ -523,7 +629,12 @@ class Ventana(QMainWindow):
         if not items:
             self.visibles = []
             self.lista.clear()
-            mensaje = "No hay resultados. Prueba otra búsqueda o categoría."
+            if self.modo_historial and not self.historial:
+                mensaje = "Tus reproducciones aparecerán aquí. Abre algo de tu biblioteca para empezar."
+            elif self.modo_favoritos and not self.favoritos:
+                mensaje = "Aún no tienes favoritos. Usa el clic derecho sobre un título para guardarlo."
+            else:
+                mensaje = "No hay resultados. Prueba otra búsqueda, idioma o categoría."
             self.lista.addItem(QListWidgetItem(mensaje))
             self.contador.setText("0 elementos")
             return
@@ -539,6 +650,9 @@ class Ventana(QMainWindow):
                 meta.append(str(item["anio"])[:4])
             if item.get("rating"):
                 meta.append(f"★ {item['rating']}")
+            if self.modo_historial and item.get("_duracion"):
+                avance = int(100 * int(item.get("_progreso") or 0) / max(1, int(item["_duracion"])))
+                meta.append(f"Continuar · {avance}%")
             titulo = prefijo + item.get("nombre", "Sin nombre")
             if carteles and meta:
                 titulo += "\n" + " · ".join(meta)
@@ -598,7 +712,8 @@ class Ventana(QMainWindow):
         return self.iconos[clave]
 
     def _clave_favorito(self, item):
-        return (self.seccion(), item.get("url") or item.get("id") or item.get("nombre"))
+        seccion = item.get("seccion") or self.seccion()
+        return (seccion, item.get("id") or item.get("url") or item.get("nombre"))
 
     def _es_favorito(self, item):
         return self._clave_favorito(item) in self.favoritos
@@ -613,14 +728,36 @@ class Ventana(QMainWindow):
         if clave in self.favoritos:
             del self.favoritos[clave]
         else:
-            self.favoritos[clave] = {**item, "seccion": self.seccion()}
+            self.favoritos[clave] = self._item_persistente({**item, "seccion": item.get("seccion") or self.seccion()})
+        self._guardar_estado_local()
         self.pintar()
 
     def filtrar_favoritos(self, activo):
         self.modo_favoritos = activo
+        self.modo_historial = False
+        self.b_continuar.blockSignals(True)
+        self.b_continuar.setChecked(False)
+        self.b_continuar.blockSignals(False)
         self.titulo_pagina.setText("Favoritos" if activo else TITULOS[self.seccion()])
-        self.subtitulo_pagina.setText("Tus selecciones guardadas durante esta sesión.") if activo else None
+        self.subtitulo_pagina.setText("Tus selecciones guardadas en este equipo." if activo else self._descripcion_seccion())
+        self._actualizar_idiomas(list(self.favoritos.values()) if activo else self.cache.get(self.seccion(), ([], []))[1])
         self.pintar()
+
+    def filtrar_historial(self, activo):
+        self.modo_historial = activo
+        self.modo_favoritos = False
+        self.b_favoritos.blockSignals(True)
+        self.b_favoritos.setChecked(False)
+        self.b_favoritos.blockSignals(False)
+        self.titulo_pagina.setText("Continuar viendo" if activo else TITULOS[self.seccion()])
+        self.subtitulo_pagina.setText("Tus reproducciones recientes, guardadas en este equipo." if activo else self._descripcion_seccion())
+        self._actualizar_idiomas(self.historial if activo else self.cache.get(self.seccion(), ([], []))[1])
+        self.pintar()
+
+    def _descripcion_seccion(self):
+        return {"live": "Explora tus canales y vuelve a lo que estabas viendo.",
+                "vod": "Encuentra una película y prepárate para verla.",
+                "series": "Continúa una serie o descubre tu próximo maratón."}[self.seccion()]
 
     def recargar(self):
         if not self.fuente:
@@ -633,6 +770,9 @@ class Ventana(QMainWindow):
         menu = QMenu(self)
         original = menu.addAction("Orden original de la lista")
         alfabetico = menu.addAction("Nombre · A a Z")
+        reciente = menu.addAction("Año más reciente")
+        puntuacion = menu.addAction("Mejor valoración")
+        idioma = menu.addAction("Idioma")
         elegido = menu.exec(self.b_orden.mapToGlobal(self.b_orden.rect().bottomLeft()))
         if elegido == original:
             self.orden = "original"
@@ -640,6 +780,15 @@ class Ventana(QMainWindow):
         elif elegido == alfabetico:
             self.orden = "az"
             self.b_orden.setText("Orden: A–Z")
+        elif elegido == reciente:
+            self.orden = "anio"
+            self.b_orden.setText("Orden: año")
+        elif elegido == puntuacion:
+            self.orden = "rating"
+            self.b_orden.setText("Orden: valoración")
+        elif elegido == idioma:
+            self.orden = "idioma"
+            self.b_orden.setText("Orden: idioma")
         else:
             return
         self.pintar()
@@ -655,6 +804,7 @@ class Ventana(QMainWindow):
         abrir = menu.addAction("Abrir / reproducir")
         fav = menu.addAction("Quitar de favoritos" if self._es_favorito(item) else "Añadir a favoritos")
         detalles = menu.addAction("Ver detalles")
+        quitar_historial = menu.addAction("Quitar de continuar viendo") if self.modo_historial else None
         elegido = menu.exec(self.lista.viewport().mapToGlobal(posicion))
         if elegido == abrir:
             self.elegir(fila)
@@ -662,6 +812,11 @@ class Ventana(QMainWindow):
             self.alternar_favorito(item)
         elif elegido == detalles:
             self.mostrar_detalles(item)
+        elif elegido == quitar_historial:
+            clave = self._clave_historial(item)
+            self.historial = [x for x in self.historial if self._clave_historial(x) != clave]
+            self._guardar_estado_local()
+            self.pintar()
 
     def mostrar_detalles(self, item):
         tipo = "Temporada" if "temp" in item else TITULOS[self.seccion()]
@@ -675,11 +830,60 @@ class Ventana(QMainWindow):
         if "temp" in item:
             self.temp = item["temp"]
             self.pintar()
-        elif self.seccion() == "series" and self.serie is None:
+        elif (item.get("seccion") or self.seccion()) == "series" and self.serie is None and not self.modo_historial:
             self.abrir_serie(item)
-        elif "url" in item:
-            self.titulo_reproductor.setText(item.get("nombre", "Reproduciendo"))
-            self.reproductor.reproducir(item["url"], item.get("nombre", "MiIPTV"))
+        else:
+            self._reproducir_item(item)
+
+    def _resolver_url(self, item):
+        if item.get("url"):
+            return item["url"]
+        if isinstance(self.fuente, Xtream) and item.get("id"):
+            seccion = item.get("seccion") or self.seccion()
+            tipo = {"live": "live", "vod": "movie", "series": "series"}.get(seccion)
+            if tipo:
+                extension = "ts" if seccion == "live" else item.get("extension") or "mp4"
+                return self.fuente._enlace(tipo, item["id"], extension)
+        return ""
+
+    def _clave_historial(self, item):
+        return (item.get("seccion"), item.get("id") or item.get("url") or item.get("nombre"))
+
+    def _reproducir_item(self, item):
+        url = self._resolver_url(item)
+        if not url:
+            return self.aviso("No se pudo reconstruir el enlace. Comprueba la fuente activa y vuelve a cargar la lista.")
+        if self.reproduciendo_item:
+            self._actualizar_progreso(self.reproductor.mp.get_time(), self.reproductor.mp.get_length())
+        datos = self._item_persistente({**item, "seccion": item.get("seccion") or self.seccion()})
+        clave = self._clave_historial(datos)
+        previo = next((x for x in self.historial if self._clave_historial(x) == clave), {})
+        datos["_progreso"] = int(previo.get("_progreso") or item.get("_progreso") or 0)
+        datos["_duracion"] = int(previo.get("_duracion") or item.get("_duracion") or 0)
+        self.historial = [x for x in self.historial if self._clave_historial(x) != clave]
+        self.historial.insert(0, datos)
+        self.historial = self.historial[:100]
+        self.reproduciendo_item = datos
+        self._guardar_estado_local()
+        self.titulo_reproductor.setText(datos.get("nombre", "Reproduciendo"))
+        self.reproductor.reproducir(url, datos.get("nombre", "MiIPTV"), datos["_progreso"])
+
+    def _actualizar_progreso(self, posicion, duracion):
+        item = self.reproduciendo_item
+        if not item:
+            return
+        item["_progreso"], item["_duracion"] = max(0, int(posicion)), max(0, int(duracion))
+        clave = self._clave_historial(item)
+        for n, guardado in enumerate(self.historial):
+            if self._clave_historial(guardado) == clave:
+                self.historial[n] = dict(item)
+                break
+        if duracion > 0 and posicion / duracion >= 0.96:
+            self.historial = [x for x in self.historial if self._clave_historial(x) != clave]
+            self.reproduciendo_item = None
+            self._guardar_estado_local()
+        elif time.monotonic() - self.ultimo_guardado >= 12:
+            self._guardar_estado_local()
 
     def abrir_serie(self, item):
         fuente, token = self.fuente, object()
@@ -725,6 +929,12 @@ class Ventana(QMainWindow):
     def _actualizar_estado_player(self, texto):
         if texto:
             self.titulo_reproductor.setText(texto)
+
+    def closeEvent(self, evento):
+        if self.reproduciendo_item:
+            self._actualizar_progreso(self.reproductor.mp.get_time(), self.reproductor.mp.get_length())
+            self._guardar_estado_local()
+        super().closeEvent(evento)
 
     def pantalla(self):
         if self.isFullScreen():
